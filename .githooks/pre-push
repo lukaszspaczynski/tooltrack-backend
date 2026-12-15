@@ -18,7 +18,10 @@ while read -r _lref lsha rref rsha; do
       exit 1
       ;;
     refs/heads/release/*)
-      [ "$lsha" = "$zero" ] && continue
+      if [ "$lsha" = "$zero" ]; then
+        echo "pre-push: deleting ${rref#refs/heads/} refused; release branches are kept (docs/WORKFLOW.md 4b)" >&2
+        exit 1
+      fi
       if [ "$rsha" != "$zero" ] || ! git merge-base --is-ancestor "$lsha" origin/develop 2>/dev/null; then
         echo "pre-push: ${rref#refs/heads/} is created only at a commit of origin/develop and changes only through PRs (docs/WORKFLOW.md 4b)" >&2
         exit 1
