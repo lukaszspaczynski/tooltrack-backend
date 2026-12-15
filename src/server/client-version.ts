@@ -3,7 +3,7 @@
 //
 // The web client is rebuilt from this repo and reloads, so its version is
 // whatever was deployed. A phone is not: it is whatever somebody installed,
-// and the expand-and-contract rule in CLAUDE.md is what keeps an old one
+// and the expand-and-contract rule in .claude/rules/api-contract.md is what keeps an old one
 // working. This is for the times that rule cannot help — when the *meaning* of
 // a field changes rather than its name, and no amount of adding covers it.
 //

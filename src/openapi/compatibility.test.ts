@@ -157,7 +157,7 @@ test('a route or a method that stops answering is a break', () => {
   assert.deepEqual(breakingChanges(BASE, withoutPath), ['/api/items is gone'])
 })
 
-// SUSPENDED while the catalog is renamed — see CLAUDE.md, "Changing something
+// SUSPENDED while the catalog is renamed — see .claude/rules/api-contract.md, "Changing something
 // a client already reads".
 //
 // The guard protects clients that cannot be updated on the day this repo
