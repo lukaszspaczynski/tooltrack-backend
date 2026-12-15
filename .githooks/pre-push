@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Runs .githooks/gate (CORE §8) for every pushed commit that is not already green; branch deletions skip.
+# Refuses first, also with CI set (docs/WORKFLOW.md 4b): any push to `main` or `develop` (they change
+# only through PRs), and a push to `release/*` unless it creates the branch at a commit `origin/develop`
+# already holds (cutting a release; fixes reach a release branch through PRs).
+# A pushed ref whose commits a remote-tracking ref already holds skips the gate: nothing new to check.
+# The gate's base comes from scripts/base-ref.sh (develop, main for release/hotfix, or a release branch).
+set -euo pipefail
+zero=0000000000000000000000000000000000000000
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(git rev-parse --show-toplevel)
+refs=$(cat)
+while read -r _lref lsha rref rsha; do
+  [ -z "$rref" ] && continue
+  case "$rref" in
+    refs/heads/main | refs/heads/develop)
+      echo "pre-push: direct push to ${rref#refs/heads/} refused; open a PR (docs/WORKFLOW.md 4b)" >&2
+      exit 1
+      ;;
+    refs/heads/release/*)
+      [ "$lsha" = "$zero" ] && continue
+      if [ "$rsha" != "$zero" ] || ! git merge-base --is-ancestor "$lsha" origin/develop 2>/dev/null; then
+        echo "pre-push: ${rref#refs/heads/} is created only at a commit of origin/develop and changes only through PRs (docs/WORKFLOW.md 4b)" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done <<EOT
+$refs
+EOT
+[ -n "${CI:-}" ] && exit 0
+while read -r _lref lsha rref _rsha; do
+  [ -z "$lsha" ] || [ "$lsha" = "$zero" ] && continue
+  new=$(git rev-list -n 1 "$lsha" --not --remotes 2>/dev/null) || new=unknown
+  [ -z "$new" ] && continue
+  "$here/gate" "$lsha" "$(sh "$root/scripts/base-ref.sh" "$rref")" </dev/null
+done <<EOT
+$refs
+EOT
