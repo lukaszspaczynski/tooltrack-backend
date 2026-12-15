@@ -12,7 +12,9 @@ checked out as the sibling `Frontend/` directory; its README has screenshots.
 
 - [HTTP contract](docs/api.md) — every endpoint, written for the client.
 - [Data model](docs/data-model.md) — the two schemas and why they look like that.
-- [CLAUDE.md](CLAUDE.md) — conventions, and how to add a route.
+- [Architecture](docs/ARCHITECTURE.md) — the shape of the code and how it works.
+- [Adding a route and changing the contract](.claude/rules/api-contract.md);
+  [conventions](.claude/rules/conventions.md); [CLAUDE.md](CLAUDE.md) points at the rest.
 
 Besides JSON, the server draws the labels stuck on the boxes: PDFs built with
 pdf-lib, one per sticker or ganged onto an A4 sheet for printing. The text on
@@ -76,6 +78,20 @@ Editor behaviour (format on save, organize imports, LF, workspace TypeScript)
 is the same as in the RN-App repo, so a save does the same thing in both. The
 code style itself is not: this project has no semicolons, and `.prettierrc.json`
 is the authority.
+
+`npm run db:adminer` starts a table browser on http://localhost:8080 behind the
+`items` compose profile; the SQLTools connection to the same database is in
+`.vscode/settings.json`. Both use the throwaway local credentials.
+
+`.vscode/` carries tasks (`typecheck`, `test`, `format`, `dev`, the `openapi:`
+and `db:` ones, and a `start local stack` chain) and launch configurations for
+the server, a single test file, the whole suite and a schema dry run.
+`openapi: build` is there because it is the one step nothing runs for you:
+adding a route or editing a Zod schema does not rewrite `docs/openapi.json`,
+and the watcher cannot notice, since the build touches no TypeScript. Editor behaviour
+mirrors the RN-App repo deliberately; the ESLint actions are left out because
+this project has none. `docs/api.http` is the endpoint list as runnable
+requests — keep it in step with `docs/api.md` when a route changes.
 
 ## Photos
 
@@ -495,7 +511,7 @@ change and a check that complains about those is one nobody reads.
 The way to break it is to mean to: make the change, run
 `npm run openapi:baseline` in the same commit, and say why. The rule the check
 exists to support is expand and contract — add the new thing, keep writing the
-old one, take it out a release later — and `CLAUDE.md` has the worked example,
+old one, take it out a release later — and `.claude/rules/api-contract.md` has the worked example,
 which is a change made in this repo the wrong way round.
 
 ## Deployment

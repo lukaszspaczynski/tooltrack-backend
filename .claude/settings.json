@@ -1,4 +1,6 @@
 {
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "attribution": { "commit": "", "pr": "" },
   "permissions": {
     "allow": [
       "Bash(npm test)",
@@ -6,19 +8,30 @@
       "Bash(npm run typecheck)",
       "Bash(npm run lint)",
       "Bash(npm run format)",
+      "Bash(npm run openapi:check)",
+      "Bash(npm run openapi:build)",
       "Bash(npm run db:up)",
       "Bash(npm run db:down)",
       "Bash(npm run db:schema:apply*)",
       "Bash(npm install*)",
+      "Bash(npm ci)",
       "Bash(node --import tsx --test *)",
       "Bash(curl -s localhost:37411/*)",
       "Bash(curl -s http://localhost:37411/*)",
       "Bash(docker compose ps)",
-      "Bash(docker compose logs*)",
-      "Bash(git status)",
-      "Bash(git diff*)",
-      "Bash(git log*)"
+      "Bash(docker compose logs*)"
     ],
-    "deny": ["Read(./.env)"]
+    "deny": [
+      "Read(./.env)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git push origin main*)",
+      "Bash(git push -u origin main*)",
+      "Bash(git push * origin main*)",
+      "Bash(git push origin develop*)",
+      "Bash(git push -u origin develop*)",
+      "Bash(git push * origin develop*)",
+      "Bash(gh repo delete *)"
+    ]
   }
 }

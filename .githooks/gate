@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# The merge gate (CORE §8) for one commit: .githooks/gate <sha> [base-ref, default from scripts/base-ref.sh].
+# Deliberately narrow: docs-only changes get only the secret scan, otherwise the project's fast gate
+# on what changed since the base. On success it writes a green marker, so pre-push and cr-push
+# skip a second run for the same sha. The orchestrator runs it in the background beside the review.
+# Never the whole suite: `npm test` is a comprehensive check (docs/WORKFLOW.md, Agent contract).
+set -euo pipefail
+sha=$(git rev-parse "${1:-HEAD}^{commit}")
+root=$(git rev-parse --show-toplevel)
+base_ref="${2:-$(sh "$root/scripts/base-ref.sh")}"
+repo=$(basename "$(dirname "$(cd "$(git rev-parse --git-common-dir)" && pwd)")")
+dir="${DEV_BUILD_ROOT:-${TMPDIR:-/tmp}}/$repo/gate"
+mkdir -p "$dir"
+[ -f "$dir/$sha.ok" ] && { echo "gate: $sha already green"; exit 0; }
+
+# The marker certifies a commit, so the checkout must be exactly that commit; untracked files count (ignored ones do not).
+mark=1
+if [ "$(git rev-parse HEAD)" != "$sha" ] || [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+  echo "gate: working tree is not a clean checkout of $sha; checking it anyway, no green marker"
+  mark=0
+fi
+green() { [ "$mark" = 1 ] && touch "$dir/$sha.ok"; echo "gate: $sha green"; exit 0; }
+
+if base=$(git merge-base "$sha" "$base_ref" 2>/dev/null); then
+  changed=$(git diff --name-only "$base" "$sha" | sed '/^$/d')
+  range="$base..$sha"
+else   # no base yet (first push): every file counts as changed
+  changed=$(git ls-tree -r --name-only "$sha")
+  range="$sha"
+fi
+[ -z "$changed" ] && green
+
+# Secret scan of what the commits since the base change, always, docs-only changes included.
+# gitleaks findings are redacted. Missing gitleaks fails the gate: the scan is never skipped.
+command -v gitleaks >/dev/null 2>&1 || { echo "gate: gitleaks is not installed: brew install gitleaks" >&2; exit 1; }
+echo ">> secret scan (gitleaks)"
+gitleaks git --log-opts="$range" --redact --no-banner --no-color --log-level=warn "$root" \
+  || { echo "gate: gitleaks found a secret; remove it from the commits and rotate it" >&2; exit 1; }
+
+# Docs-only: Markdown and docs/, except the docs a check reads (api.md, the OpenAPI documents, tests).
+checked_docs='^docs/(api\.md|openapi(\.baseline)?\.json|.*\.test\.ts)$'
+if ! printf '%s\n' "$changed" | grep -vE '(^docs/|\.md$|^\.github/(ISSUE|PULL_REQUEST)_TEMPLATE)' | grep -q . \
+  && ! printf '%s\n' "$changed" | grep -qE "$checked_docs"; then
+  echo "gate: docs-only, checks after the secret scan skipped"; green
+fi
+
+cd "$root"
+[ -d node_modules ] || { echo "gate: node_modules missing; run npm ci in this checkout" >&2; exit 1; }
+
+echo ">> typecheck"
+npm run --silent typecheck
+
+# The OpenAPI document is generated from the route list, the paths, the Zod schemas in *-input.ts
+# and the policy; only a change there can make the committed docs/openapi.json stale.
+routes_re='^src/server/(route-list|router)\.ts$|^src/access/route-policy\.ts$|^src/openapi/(operations\.ts|paths/)|^docs/api\.md$'
+openapi_re="$routes_re"'|^src/openapi/|^src/server/routes/.*-input\.ts$|^scripts/build-openapi\.ts$|^docs/openapi(\.baseline)?\.json$'
+if printf '%s\n' "$changed" | grep -qE "$openapi_re"; then
+  echo ">> openapi:check"
+  npm run --silent openapi:check
+fi
+
+# Related tests only: a changed test, the colocated *.test.ts of a changed file, and the few tests
+# that read many sources (route lists, the API docs, error responses, the i18n catalog).
+related_tests() {
+  printf '%s\n' "$changed" | while read -r f; do
+    case "$f" in
+      *.test.ts) [ -f "$f" ] && echo "$f" ;;
+      src/*.ts | scripts/*.ts) t="${f%.ts}.test.ts"; [ -f "$t" ] && echo "$t" ;;
+    esac
+    case "$f" in src/*.ts) echo src/server/i18n/catalog.test.ts ;; esac
+    case "$f" in src/server/routes/*.ts) echo src/server/error-codes.test.ts ;; esac
+    if printf '%s\n' "$f" | grep -qE "$routes_re"; then
+      printf '%s\n' docs/api-coverage.test.ts src/server/router.test.ts src/openapi/coverage.test.ts
+    fi
+    if printf '%s\n' "$f" | grep -qE '^docs/openapi(\.baseline)?\.json$'; then
+      echo src/openapi/compatibility.test.ts
+    fi
+  done | sort -u
+}
+tests=$(related_tests)
+if [ -n "$tests" ]; then
+  echo ">> related tests: $(printf '%s\n' "$tests" | wc -l | tr -d ' ') files"
+  # shellcheck disable=SC2086
+  node --import tsx --test $tests
+else
+  echo "gate: no related tests"
+fi
+green

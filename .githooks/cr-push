@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Pushes a locally approved branch (CORE §4): checks the approvals, rebases onto the base, runs the
+# gate for a sha that is not green yet, pushes, opens the PR, posts one summary comment and
+# squash-merges. Run it in the branch's worktree:
+#   .githooks/cr-push --base <branch> [--reviews <dir>] [--label <label>]... [--no-merge]
+# Reviews: <dir>/round-<N>-<agent>.md (reviewer output, `Reviewed head: <sha>` line) and <dir>/pr.md
+# (implementer: first line the PR title, the rest the body). cr-push records each clean rebase as
+# `<approved sha> <rebased sha>` in <dir>/rebased, so a rerun on the rebased sha stays approved.
+# After MERGED the reviews dir is moved to <dir>.merged-<sha7>. Prints exactly one result line:
+#   MERGED #N | OPEN #N | NOT_APPROVED <why> | CONFLICT | GATE_FAIL <log> | PUSH_FAIL <log> |
+#   CI_FAIL #N | MERGE_FAIL #N | GIT_FAIL <step> | GH_FAIL <step> | USAGE <why> | ERROR <why>
+# CR_PUSH_CHECKS_WAIT (seconds, default 60): how long to wait for required checks to register.
+set -euo pipefail
+result="" tmp=""
+finish() { result=1; echo "$1"; exit "${2:-0}"; }
+fail() { finish "$1" "${2:-1}"; }
+trap 'rc=$?; [ -n "$tmp" ] && rm -rf "$tmp"; [ -n "$result" ] || echo "ERROR cr-push stopped (exit $rc)"; exit $rc' EXIT
+
+base="" reviews="" merge=1 labels=() addlabels=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base) base="${2:-}"; shift 2 || fail "USAGE --base needs a value" 64 ;;
+    --reviews) reviews="${2:-}"; shift 2 || fail "USAGE --reviews needs a value" 64 ;;
+    --label) [ -n "${2:-}" ] || fail "USAGE --label needs a value" 64
+      labels+=(--label "$2"); addlabels+=(--add-label "$2"); shift 2 ;;
+    --no-merge) merge=0; shift ;;
+    *) fail "USAGE cr-push --base <branch> [--reviews <dir>] [--label <l>]... [--no-merge]" 64 ;;
+  esac
+done
+[ -n "$base" ] || fail "USAGE --base is required" 64
+branch=$(git symbolic-ref --short HEAD 2>/dev/null) || fail "GIT_FAIL symbolic-ref (detached HEAD?)" 9
+common=$(git rev-parse --git-common-dir) || fail "GIT_FAIL rev-parse" 9
+repo=$(basename "$(dirname "$(cd "$common" && pwd)")")
+root="${DEV_BUILD_ROOT:-${TMPDIR:-/tmp}}/$repo"
+reviews="${reviews:-$root/reviews/${branch//\//-}}"
+log="$root/gate/cr-push-${branch//\//-}.log"; mkdir -p "$root/gate"
+here=$(cd "$(dirname "$0")" && pwd)
+
+# Untracked files count too (ignored ones do not): the push must ship exactly what was reviewed.
+[ -z "$(git status --porcelain --untracked-files=normal)" ] || fail "NOT_APPROVED uncommitted or untracked files" 4
+[ -f "$reviews/pr.md" ] || fail "NOT_APPROVED missing $reviews/pr.md" 4
+head=$(git rev-parse HEAD)
+# A clean rebase by an earlier run keeps the approval of the sha it was rebased from.
+approved=""
+[ -f "$reviews/rebased" ] && approved=$(awk -v h="$head" '$2 == h { a = $1 } END { print a }' "$reviews/rebased")
+approved="${approved:-$head}"
+rebased=""; [ "$approved" = "$head" ] || rebased="$head"
+
+# Approvals: every agent's latest review approves; every review of the last round is on the approved sha.
+files=$(ls "$reviews"/round-*-*.md 2>/dev/null | sort -V) || true
+[ -n "$files" ] || fail "NOT_APPROVED no reviews in $reviews" 4
+last=$(basename "$(printf '%s\n' "$files" | tail -n1)" | cut -d- -f2)
+agents=$(printf '%s\n' "$files" | xargs -n1 basename | sed -E 's/^round-[0-9]+-(.*)\.md$/\1/' | sort -u)
+finals=""
+for a in $agents; do
+  f=$(printf '%s\n' "$files" | grep -E "/round-[0-9]+-$a\.md$" | tail -n1)
+  grep -q '^VERDICT: APPROVE' "$f" || fail "NOT_APPROVED $f" 4
+  finals+="$f"$'\n'
+done
+for f in $(printf '%s\n' "$files" | grep -E "/round-$last-[^/]*\.md$"); do
+  h=$(sed -nE 's/.*Reviewed head: `?([0-9a-f]{7,40}).*/\1/p' "$f" | head -n1)
+  [ -n "$h" ] && [ "${approved#"$h"}" != "$approved" ] || fail "NOT_APPROVED $f is not on $approved" 4
+done
+
+# Rebase onto the current base; a clean rebase needs no new review, a conflict goes back to the implementer.
+git fetch -q origin "$base" >/dev/null 2>&1 || fail "GIT_FAIL fetch origin/$base" 9
+if ! git merge-base --is-ancestor "origin/$base" HEAD; then
+  git rebase -q "origin/$base" >/dev/null 2>&1 || { git rebase --abort >/dev/null 2>&1 || true; fail "CONFLICT" 3; }
+  rebased=$(git rev-parse HEAD)
+  echo "$approved $rebased" >>"$reviews/rebased"
+fi
+head=$(git rev-parse HEAD)
+
+# The gate runs here, not in pre-push, so a push failure is never mistaken for a gate failure.
+if [ ! -f "$root/gate/$head.ok" ]; then
+  glog="$root/gate/$head.log"
+  [ -x "$here/gate" ] || fail "GATE_FAIL $here/gate is missing" 5
+  "$here/gate" "$head" "origin/$base" >"$glog" 2>&1 </dev/null || fail "GATE_FAIL $glog" 5
+  [ -f "$root/gate/$head.ok" ] || fail "GATE_FAIL $glog" 5
+fi
+# The lease covers only this branch (a rerun after a rebase replaces the earlier push); never the base.
+git push --force-with-lease="refs/heads/$branch" -u origin "HEAD:refs/heads/$branch" >"$log" 2>&1 \
+  || fail "PUSH_FAIL $log" 8
+
+# PR and the one summary comment per approved sha.
+tmp=$(mktemp -d)
+title=$(head -n1 "$reviews/pr.md"); tail -n +2 "$reviews/pr.md" >"$tmp/body.md"
+pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty' 2>/dev/null) \
+  || fail "GH_FAIL pr-list" 9
+if [ -z "$pr" ]; then
+  url=$(gh pr create --base "$base" --head "$branch" --title "$title" --body-file "$tmp/body.md" \
+    ${labels[@]+"${labels[@]}"} 2>/dev/null) || fail "GH_FAIL pr-create" 9
+  pr="${url##*/}"
+  case "$pr" in ''|*[!0-9]*) fail "GH_FAIL pr-create (no PR number in '$url')" 9 ;; esac
+elif [ ${#addlabels[@]} -gt 0 ]; then
+  gh pr edit "$pr" "${addlabels[@]}" >/dev/null 2>&1 || fail "GH_FAIL pr-edit-labels #$pr" 9
+fi
+comments=$(gh pr view "$pr" --json comments --jq '.comments[].body' 2>/dev/null) || fail "GH_FAIL pr-comments #$pr" 9
+if ! printf '%s\n' "$comments" | grep -qF "Approved head: $approved"; then
+  {
+    echo "## Local review (cr-push)"
+    echo "Approved head: $approved"
+    [ -n "$rebased" ] && echo "Rebased onto origin/$base: $rebased (clean rebase, no new review)"
+    echo; echo "Rounds before the push:"
+    for f in $files; do
+      n=$(basename "$f" .md | cut -d- -f2); a=$(basename "$f" .md | cut -d- -f3-)
+      v=$(grep -m1 -oE 'VERDICT: [A-Z_]+' "$f" || echo "VERDICT: ?")
+      c=$(grep -cE '\[severity: (blocker|major)\]' "$f" || true)
+      echo "- round $n, $a: ${v#VERDICT: }, $c blocker/major"
+    done
+    for f in $finals; do echo; echo "### Final review: $(basename "$f" .md | cut -d- -f3-)"; echo; cat "$f"; done
+  } >"$tmp/comment.md"
+  gh pr comment "$pr" --body-file "$tmp/comment.md" >/dev/null 2>&1 || fail "GH_FAIL pr-comment #$pr" 9
+fi
+
+[ "$merge" = 1 ] || finish "OPEN #$pr"
+# Required CI (org rulesets only) must be green. Checks can register late, so "no checks" counts as
+# final only after CR_PUSH_CHECKS_WAIT seconds; a repo without required checks then merges.
+wait_s="${CR_PUSH_CHECKS_WAIT:-60}" waited=0 checks=some
+while :; do
+  rc=0; out=$(gh pr checks "$pr" --required 2>&1) || rc=$?
+  if [ "$rc" != 0 ] && printf '%s' "$out" | grep -qiE 'no (required )?checks'; then
+    [ "$waited" -ge "$wait_s" ] && { checks=none; break; }
+    sleep 5; waited=$((waited + 5)); continue
+  fi
+  break
+done
+if [ "$checks" = some ] && ! gh pr checks "$pr" --required --watch >/dev/null 2>&1; then
+  n=$(gh pr checks "$pr" --required --json bucket \
+    --jq '[.[] | select(.bucket == "fail" or .bucket == "cancel")] | length' 2>/dev/null) || true
+  case "$n" in ''|*[!0-9]*|0) fail "GH_FAIL pr-checks #$pr" 9 ;; *) fail "CI_FAIL #$pr" 6 ;; esac
+fi
+gh pr merge "$pr" --squash >/dev/null 2>&1 || fail "MERGE_FAIL #$pr" 7
+git push -q origin --delete "$branch" >/dev/null 2>&1 || true
+# A reused branch name starts with a fresh reviews dir.
+done_dir="$reviews.merged-$(printf '%s' "$approved" | cut -c1-7)"
+[ -e "$done_dir" ] || mv "$reviews" "$done_dir" 2>/dev/null || true
+finish "MERGED #$pr"
