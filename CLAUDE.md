@@ -18,7 +18,7 @@ roles. Node 22 + TypeScript, plain `node:http`, raw Postgres (schemas `account` 
 
 ## Commands
 
-- **Gate:** `.githooks/gate <sha> origin/develop` (the scoped gate); the orchestrator runs it beside the review, `pre-push` skips an already green sha.
+- **Gate:** `.githooks/gate <sha>` (the scoped gate; the base comes from `scripts/base-ref.sh`, docs/WORKFLOW.md 4b); the orchestrator runs it beside the review, `pre-push` skips an already green sha.
 - **While working:** `node --import tsx --test <changed area's *.test.ts>` for the changed area only, and `npm run typecheck`.
 - `npm run lint`: typecheck plus `openapi:check`. `npm run openapi:build` after changing routes or Zod schemas, then commit `docs/openapi.json`.
 - `npm test`: the whole suite (comprehensive check, not per push). `npm run format`: Prettier.

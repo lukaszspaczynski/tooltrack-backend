@@ -68,7 +68,7 @@ related_tests() {
       src/*.ts | scripts/*.ts) t="${f%.ts}.test.ts"; [ -f "$t" ] && echo "$t" ;;
     esac
     case "$f" in src/*.ts) echo src/server/i18n/catalog.test.ts ;; esac
-    case "$f" in src/server/routes/*.ts) echo src/server/error-codes.test.ts ;; esac
+    case "$f" in src/server/*.ts) echo src/server/error-codes.test.ts ;; esac
     if printf '%s\n' "$f" | grep -qE "$routes_re"; then
       printf '%s\n' docs/api-coverage.test.ts src/server/router.test.ts src/openapi/coverage.test.ts
     fi
