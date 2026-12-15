@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs .githooks/gate (CORE §8) for every pushed commit that is not already green; branch deletions skip.
+# Runs .githooks/gate (CORE §8) for every pushed commit that is not already green; branch deletions skip the gate
+# (a `release/*` deletion is refused below).
 # Refuses first, also with CI set (docs/WORKFLOW.md 4b): any push to `main` or `develop` (they change
 # only through PRs), and a push to `release/*` unless it creates the branch at a commit `origin/develop`
 # already holds (cutting a release; fixes reach a release branch through PRs).
